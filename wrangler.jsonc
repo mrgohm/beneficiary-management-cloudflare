@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "beneficiary-management-system",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "beneficiary-management-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "GOOGLE_DRIVE_ROOT_FOLDER_ID": "REPLACE_WITH_PRIVATE_DRIVE_ROOT_FOLDER_ID",
+    "OTP_EXPIRY_MINUTES": "5",
+    "SESSION_EXPIRY_HOURS": "12"
+  }
+}

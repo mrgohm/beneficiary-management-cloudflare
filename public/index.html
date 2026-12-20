@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beneficiary Management System</title>
+<style>
+:root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#17243b;background:#f3f6fb}*{box-sizing:border-box}body{margin:0}
+header{background:#102b50;color:#fff;padding:18px 26px;display:flex;justify-content:space-between;align-items:center}
+main{max-width:1180px;margin:28px auto;padding:0 18px}.panel{background:#fff;border:1px solid #e1e7f0;border-radius:12px;padding:22px;margin-bottom:18px;box-shadow:0 3px 14px #17243b0a}
+h1{font-size:21px;margin:0}h2{font-size:18px;margin:0 0 16px}.muted{color:#68778d;font-size:13px}
+input,select,button{font:inherit;padding:10px 12px;border:1px solid #ccd6e3;border-radius:7px}input,select{min-width:220px}button{background:#1559a6;color:#fff;border:0;cursor:pointer}button.secondary{background:#eaf1f9;color:#164b82}button:disabled{opacity:.5}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.hidden{display:none!important}.status{padding:4px 9px;border-radius:20px;background:#e9f2ff;color:#1559a6;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e7edf4}th{background:#f5f8fc}.scroll{overflow:auto}.notice{margin-top:12px;font-size:13px;color:#b42318}.ok{color:#087443}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+</style>
+</head>
+<body>
+<header><div><h1>Beneficiary Management System</h1><div class="muted" style="color:#c5d5e8">Cloudflare Workers · D1 · Google Drive</div></div><div id="userBadge" class="hidden"></div></header>
+<main>
+<section id="login" class="panel">
+<h2>Email OTP Login</h2><p class="muted">Use your registered portal email address. A one-time password will be sent through Gmail.</p>
+<div class="row"><input id="email" type="email" placeholder="Registered email" autocomplete="email"><button id="sendOtp">Send OTP</button></div>
+<div id="otpArea" class="row hidden" style="margin-top:12px"><input id="otp" inputmode="numeric" maxlength="6" placeholder="6-digit OTP"><button id="verifyOtp">Verify and sign in</button></div>
+<div id="loginMsg" class="notice"></div>
+</section>
+<section id="app" class="hidden">
+<div class="panel"><div class="row" style="justify-content:space-between"><div><h2>Beneficiary records</h2><div class="muted" id="roleText"></div></div><button class="secondary" id="logout">Sign out</button></div>
+<div class="row"><input id="search" placeholder="Search name, Record ID or mobile"><select id="district"><option value="">All permitted districts</option></select><button id="searchBtn">Search</button><button id="refresh" class="secondary">Refresh</button></div>
+<div id="appMsg" class="notice"></div></div>
+<div class="panel"><div class="scroll"><table><thead><tr><th>Record ID</th><th>Beneficiary</th><th>District</th><th>Gender</th><th>Mobile</th><th>Status</th></tr></thead><tbody id="records"></tbody></table></div><div class="row" style="justify-content:space-between;margin-top:12px"><span class="muted" id="count"></span><div class="row"><button class="secondary" id="prev">Previous</button><span id="pageLabel" class="muted">Page 1</span><button class="secondary" id="next">Next</button></div></div></div>
+<div class="panel"><h2>Data transfer</h2><p class="muted">Admin-only API endpoints support table-level CSV, JSON and XLSX exports and validated import previews. Import confirmation is intentionally not enabled in this starter until the deployment-specific review step is completed.</p>
+<div class="row"><select id="tableName"><option>Beneficiary_Data</option><option>Districts</option><option>Family_Members</option><option>Location_Master</option><option>Users</option></select><select id="format"><option value="csv">CSV</option><option value="json">JSON</option><option value="xlsx">Excel (XLSX)</option></select><button id="exportBtn">Export table</button></div></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let token=localStorage.getItem("bms_token")||"",page=1;
+async function api(path,opts={}){opts.headers={...(opts.headers||{}),...(token?{Authorization:"Bearer "+token}:{})};const r=await fetch(path,opts);const type=r.headers.get("content-type")||"";if(!type.includes("json"))return r;const j=await r.json();if(!r.ok)throw new Error(j.message||"Request failed");return j}
+function message(id,text,ok=false){$(id).textContent=text;$(id).className=ok?"notice ok":"notice"}
+$("sendOtp").onclick=async()=>{try{const j=await api("/api/auth/request-otp",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:$("email").value})});$("otpArea").classList.remove("hidden");message("loginMsg",j.message,true)}catch(e){message("loginMsg",e.message)}};
+$("verifyOtp").onclick=async()=>{try{const j=await api("/api/auth/verify-otp",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:$("email").value,otp:$("otp").value})});token=j.token;localStorage.setItem("bms_token",token);await boot()}catch(e){message("loginMsg",e.message)}};
+async function load(){const p=new URLSearchParams({page,limit:25,q:$("search").value,district:$("district").value});const j=await api("/api/beneficiaries?"+p);$("records").innerHTML=j.rows.map(r=>`<tr><td>${esc(r.RecordId)}</td><td>${esc(r.MemberName)}</td><td>${esc(r.DistrictName||"")}</td><td>${esc(r.Gender||"")}</td><td>${esc(r.MobileNumber||"")}</td><td><span class="status">${esc(r.Status)}</span></td></tr>`).join("");$("count").textContent=`${j.total} records`;$("pageLabel").textContent="Page "+page;$("prev").disabled=page<=1;$("next").disabled=page*25>=j.total}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function boot(){try{const j=await api("/api/auth/me");$("login").classList.add("hidden");$("app").classList.remove("hidden");$("userBadge").classList.remove("hidden");$("userBadge").textContent=j.user.DisplayName+" · "+j.user.Role;$("roleText").textContent="Signed in as "+j.user.Email+" · "+j.user.Role;let ds=[];try{ds=JSON.parse(j.user.Districts||"[]")}catch{};if(j.user.Role==="ADMIN"||ds.includes("*")){const d=await api("/api/admin/districts");$("district").innerHTML='<option value="">All districts</option>'+d.rows.map(x=>`<option>${esc(x.DistrictName)}</option>`).join("")}else $("district").innerHTML='<option value="">All permitted districts</option>'+ds.map(x=>`<option>${esc(x)}</option>`).join("");await load()}catch(e){localStorage.removeItem("bms_token");token="";$("login").classList.remove("hidden");$("app").classList.add("hidden");message("loginMsg",e.message)}}
+$("searchBtn").onclick=()=>{page=1;load().catch(e=>message("appMsg",e.message))};$("refresh").onclick=()=>load().catch(e=>message("appMsg",e.message));$("prev").onclick=()=>{page--;load()};$("next").onclick=()=>{page++;load()};
+$("logout").onclick=async()=>{try{await api("/api/auth/logout",{method:"POST"})}catch{}localStorage.removeItem("bms_token");location.reload()};
+$("exportBtn").onclick=async()=>{try{const r=await fetch(`/api/data/${encodeURIComponent($("tableName").value)}/export?format=${$("format").value}`,{headers:{Authorization:"Bearer "+token}});if(!r.ok){const j=await r.json();throw new Error(j.message)}const blob=await r.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=$("tableName").value+"."+$("format").value;a.click();URL.revokeObjectURL(a.href)}catch(e){message("appMsg",e.message)}};
+if(token)boot();
+</script>
+</body></html>

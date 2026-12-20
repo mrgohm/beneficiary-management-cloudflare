@@ -1,0 +1,128 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS Role_Master (
+  RoleId TEXT PRIMARY KEY, RoleName TEXT NOT NULL UNIQUE, Description TEXT,
+  BaseRole TEXT, PermissionsJson TEXT NOT NULL DEFAULT '[]', Status TEXT NOT NULL DEFAULT 'ACTIVE',
+  IsSystem INTEGER NOT NULL DEFAULT 0, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS Users (
+  UserId TEXT PRIMARY KEY, Email TEXT NOT NULL UNIQUE, DisplayName TEXT NOT NULL,
+  Role TEXT NOT NULL, Districts TEXT NOT NULL DEFAULT '[]', Status TEXT NOT NULL DEFAULT 'ACTIVE',
+  PasswordSalt TEXT, PasswordHash TEXT, MustChangePassword INTEGER NOT NULL DEFAULT 0,
+  CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS Institution_Users (
+  UserId TEXT PRIMARY KEY, Email TEXT NOT NULL UNIQUE, DisplayName TEXT NOT NULL,
+  Status TEXT NOT NULL DEFAULT 'ACTIVE', PasswordSalt TEXT, PasswordHash TEXT,
+  MustChangePassword INTEGER NOT NULL DEFAULT 0, AssignmentLevel TEXT,
+  District TEXT, Geography TEXT, HUD TEXT, Block TEXT, PHC TEXT, HSC TEXT, Sector TEXT,
+  CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS Districts (
+  DistrictName TEXT PRIMARY KEY, StateName TEXT NOT NULL DEFAULT 'Tamil Nadu',
+  Active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS Location_Master (
+  LocationId INTEGER PRIMARY KEY AUTOINCREMENT, "S.No" TEXT, "District Name" TEXT,
+  geography TEXT, "HUD Name" TEXT, "Block Name" TEXT, "PHC Name" TEXT,
+  "HSC Name" TEXT, "NIN No" TEXT, "HMIS Code" TEXT
+);
+
+CREATE TABLE IF NOT EXISTS Beneficiary_Data (
+  RecordId TEXT PRIMARY KEY, SchemeName TEXT, StateName TEXT, DistrictName TEXT,
+  MemberName TEXT NOT NULL, DateOfBirth TEXT, Gender TEXT, AadhaarNumber TEXT,
+  RationCardNumber TEXT, MobileNumber TEXT, MultipleWorkersInFamily TEXT,
+  AadhaarFrontUrl TEXT, AadhaarBackUrl TEXT, RationFrontUrl TEXT, RationBackUrl TEXT,
+  Status TEXT NOT NULL DEFAULT 'DRAFT', CreatedBy TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UpdatedBy TEXT, UpdatedAt TEXT, VerifiedBy TEXT, VerifiedAt TEXT, ApprovedBy TEXT,
+  ApprovedAt TEXT, VerifierRemarks TEXT, CorrectionRemarks TEXT, Version INTEGER NOT NULL DEFAULT 1,
+  BirthDistrict TEXT, InstitutionDistrictName TEXT, HUDName TEXT, BlockName TEXT,
+  PHCName TEXT, SectorName TEXT, HSCName TEXT, NINNumber TEXT, Geography TEXT, HMISCode TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_beneficiary_district_status ON Beneficiary_Data(DistrictName, Status);
+CREATE INDEX IF NOT EXISTS idx_beneficiary_name ON Beneficiary_Data(MemberName);
+CREATE INDEX IF NOT EXISTS idx_beneficiary_aadhaar ON Beneficiary_Data(AadhaarNumber);
+
+CREATE TABLE IF NOT EXISTS Document_Uploads (
+  DocumentId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, DocumentType TEXT NOT NULL,
+  FileName TEXT NOT NULL, DriveFileId TEXT NOT NULL, DriveUrl TEXT,
+  UploadedBy TEXT NOT NULL, UploadedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (RecordId) REFERENCES Beneficiary_Data(RecordId)
+);
+
+CREATE TABLE IF NOT EXISTS Verification_Log (
+  LogId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, Action TEXT NOT NULL,
+  Remarks TEXT, ActionBy TEXT NOT NULL, ActionAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS Correction_History (
+  HistoryId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, FieldName TEXT NOT NULL,
+  OldValue TEXT, NewValue TEXT, UpdatedBy TEXT NOT NULL,
+  UpdatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, Remarks TEXT
+);
+CREATE TABLE IF NOT EXISTS Audit_Log (
+  AuditId TEXT PRIMARY KEY, UserId TEXT, Email TEXT, Action TEXT NOT NULL,
+  RecordId TEXT, Details TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS Family_Members (
+  FamilyMemberId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, FamilyMemberName TEXT NOT NULL,
+  Relationship TEXT, Gender TEXT, DateOfBirth TEXT, WorkerCategory TEXT,
+  CreatedBy TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UpdatedBy TEXT, UpdatedAt TEXT,
+  FOREIGN KEY (RecordId) REFERENCES Beneficiary_Data(RecordId)
+);
+
+CREATE TABLE IF NOT EXISTS OTP_Logs (
+  OtpId TEXT PRIMARY KEY, Email TEXT NOT NULL, CodeHash TEXT NOT NULL,
+  ExpiresAt INTEGER NOT NULL, Attempts INTEGER NOT NULL DEFAULT 0,
+  Consumed INTEGER NOT NULL DEFAULT 0, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_otp_email_created ON OTP_Logs(Email, CreatedAt);
+CREATE TABLE IF NOT EXISTS Sessions (
+  SessionId TEXT PRIMARY KEY, UserId TEXT NOT NULL, TokenHash TEXT NOT NULL UNIQUE,
+  ExpiresAt INTEGER NOT NULL, Revoked INTEGER NOT NULL DEFAULT 0,
+  CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS Correction_Requests (
+  RequestId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, RequestedBy TEXT NOT NULL,
+  Status TEXT NOT NULL DEFAULT 'PENDING', Remarks TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ReviewedBy TEXT, ReviewedAt TEXT
+);
+CREATE TABLE IF NOT EXISTS Correction_Fields (
+  RequestId TEXT NOT NULL, FieldName TEXT NOT NULL, OldValue TEXT,
+  PRIMARY KEY(RequestId, FieldName)
+);
+CREATE TABLE IF NOT EXISTS Import_History (
+  ImportId TEXT PRIMARY KEY, TableName TEXT NOT NULL, FileName TEXT,
+  ImportedBy TEXT NOT NULL, TotalRows INTEGER DEFAULT 0, InsertedRows INTEGER DEFAULT 0,
+  UpdatedRows INTEGER DEFAULT 0, DuplicateRows INTEGER DEFAULT 0, ErrorRows INTEGER DEFAULT 0,
+  Status TEXT NOT NULL, DetailsJson TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS Export_History (
+  ExportId TEXT PRIMARY KEY, TableName TEXT NOT NULL, Format TEXT NOT NULL,
+  ExportedBy TEXT NOT NULL, RowCount INTEGER NOT NULL DEFAULT 0,
+  CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS Approval_History (
+  ApprovalId TEXT PRIMARY KEY, RecordId TEXT NOT NULL, Action TEXT NOT NULL,
+  ActionBy TEXT NOT NULL, Remarks TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT OR IGNORE INTO Role_Master(RoleId,RoleName,Description,PermissionsJson,IsSystem) VALUES
+('role-admin','ADMIN','System administrator','["*"]',1),
+('role-entry','DATA_ENTRY','Beneficiary data entry','["BENEFICIARY_CREATE","BENEFICIARY_READ","DOCUMENT_UPLOAD"]',1),
+('role-verify','VERIFICATION','Verification officer','["BENEFICIARY_READ","VERIFY_RECORD","REQUEST_CORRECTION"]',1),
+('role-update','UPDATE_USER','Correction operator','["BENEFICIARY_READ","APPLY_CORRECTION"]',1),
+('role-institution','INSTITUTION_USER','Institution user','["BENEFICIARY_CREATE","BENEFICIARY_READ","DOCUMENT_UPLOAD"]',1);
+
+CREATE TABLE IF NOT EXISTS Import_Staging (
+  StagingId TEXT PRIMARY KEY, ImportId TEXT NOT NULL, RowNumber INTEGER NOT NULL,
+  RowJson TEXT NOT NULL, RowStatus TEXT NOT NULL DEFAULT 'VALID',
+  ErrorMessage TEXT, CreatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (ImportId) REFERENCES Import_History(ImportId)
+);
+CREATE INDEX IF NOT EXISTS idx_import_staging_import ON Import_Staging(ImportId, RowNumber);
