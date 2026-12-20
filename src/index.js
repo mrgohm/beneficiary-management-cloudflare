@@ -119,32 +119,39 @@ async function publicDriveUpload(env, doc, folderId, recordId, docType) {
   return driveUpload(env,file,folderId,`${recordId}_${docType}_${Date.now()}_${file.name}`,mime);
 }
 
-
 async function ensureDistrictDriveFolder(env, district) {
-  const root=env.GOOGLE_DRIVE_ROOT_FOLDER_ID;
-  if(!root)throw new Error('GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.');
-  const name=districtFolderName(district), token=await googleAccessToken(env);
-  const esc=name.replaceAll("\\","\\\\").replaceAll("'","\\'");
-  const query=`name='${esc}' and mimeType='application/vnd.google-apps.folder' and '${root}' in parents and trashed=false`;
-  const list=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(query)+'&fields=files(id,name)&pageSize=10',{headers:{authorization:`Bearer ${token}`}});
-  const found=await list.json(); if (!list.ok) {
-  const errorBody = await list.text();
+  const root = env.GOOGLE_DRIVE_ROOT_FOLDER_ID;
+  if (!root) throw new Error('GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.');
+  const name = districtFolderName(district), token = await googleAccessToken(env);
+  const esc = name.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+  const query = `name='${esc}' and mimeType='application/vnd.google-apps.folder' and '${root}' in parents and trashed=false`;
 
-  console.error("GOOGLE DRIVE FOLDER SEARCH ERROR", {
-    status: list.status,
-    response: errorBody
-  });
+  const list = await fetch(
+    'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(query) +
+    '&fields=files(id,name)&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true',
+    { headers: { authorization: `Bearer ${token}` } });
+  const listText = await list.text();                 // read once
+  if (!list.ok) {
+    console.error("DRIVE FOLDER SEARCH ERROR", list.status, listText);
+    throw new Error(`Drive folder search failed (${list.status}): ${listText.slice(0, 400)}`);
+  }
+  const found = JSON.parse(listText);
+  if (found.files?.length) return found.files[0].id;
 
-  throw new Error(
-    `Google Drive folder search failed (${list.status}): ${errorBody}`
-  );
-};
-  if(found.files?.length)return found.files[0].id;
-  const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[root]})});
-  const folder=await created.json(); if(!created.ok||!folder.id)throw new Error('Could not create the district Drive folder.');
+  const created = await fetch(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name&supportsAllDrives=true',
+    { method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [root] }) });
+  const createdText = await created.text();
+  if (!created.ok) {
+    console.error("DRIVE FOLDER CREATE ERROR", created.status, createdText);
+    throw new Error(`Drive folder create failed (${created.status}): ${createdText.slice(0, 400)}`);
+  }
+  const folder = JSON.parse(createdText);
+  if (!folder.id) throw new Error('Drive folder create returned no id.');
   return folder.id;
 }
-
 function districtFolderName(d) { return String(d||"Unassigned").replace(/[\\/:*?"<>|]/g,"_").slice(0,80); }
 
 async function route(req,env) {
