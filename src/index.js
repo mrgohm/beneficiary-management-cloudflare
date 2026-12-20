@@ -95,11 +95,120 @@ async function driveUpload(env, file, folderId, fileName, mimeType) {
   const r=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",{method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":`multipart/related; boundary=${boundary}`},body});
   const j=await r.json(); if(!r.ok)throw new Error("Google Drive upload failed"); return j;
 }
+
+async function encryptAadhaar(value, env) {
+  const raw=String(value||'').replace(/\D/g,'');
+  if(!/^\d{12}$/.test(raw)) throw new Error('Aadhaar must contain exactly 12 digits.');
+  if(!env.AADHAAR_ENCRYPTION_KEY) throw new Error('AADHAAR_ENCRYPTION_KEY is not configured. Public registration is disabled until secure Aadhaar encryption is enabled.');
+  let keyBytes;
+  try { keyBytes=Uint8Array.from(atob(env.AADHAAR_ENCRYPTION_KEY),c=>c.charCodeAt(0)); } catch { throw new Error('AADHAAR_ENCRYPTION_KEY must be base64-encoded 32-byte key material.'); }
+  if(keyBytes.length!==32) throw new Error('AADHAAR_ENCRYPTION_KEY must decode to exactly 32 bytes.');
+  const key=await crypto.subtle.importKey('raw',keyBytes,{name:'AES-GCM'},false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(raw));
+  return 'enc:v1:'+b64url(iv)+'.'+b64url(new Uint8Array(cipher));
+}
+function fromB64url(s){s=s.replaceAll('-','+').replaceAll('_','/');return Uint8Array.from(atob(s+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));}
+async function publicDriveUpload(env, doc, folderId, recordId, docType) {
+  if(!doc || !doc.data) return null;
+  const bytes=Uint8Array.from(atob(String(doc.data)),c=>c.charCodeAt(0));
+  if(bytes.length>10*1024*1024) throw new Error('Each document must be 10 MB or smaller.');
+  const mime=String(doc.mimeType||'application/octet-stream');
+  if(!['image/jpeg','image/png','application/pdf'].includes(mime)) throw new Error('Only JPG, PNG or PDF documents are accepted.');
+  const file=new File([bytes],String(doc.name||`${docType}.bin`),{type:mime});
+  return driveUpload(env,file,folderId,`${recordId}_${docType}_${Date.now()}_${file.name}`,mime);
+}
+
+
+async function ensureDistrictDriveFolder(env, district) {
+  const root=env.GOOGLE_DRIVE_ROOT_FOLDER_ID;
+  if(!root)throw new Error('GOOGLE_DRIVE_ROOT_FOLDER_ID is not configured.');
+  const name=districtFolderName(district), token=await googleAccessToken(env);
+  const esc=name.replaceAll("\\","\\\\").replaceAll("'","\\'");
+  const query=`name='${esc}' and mimeType='application/vnd.google-apps.folder' and '${root}' in parents and trashed=false`;
+  const list=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(query)+'&fields=files(id,name)&pageSize=10',{headers:{authorization:`Bearer ${token}`}});
+  const found=await list.json(); if(!list.ok)throw new Error('Could not locate the district Drive folder.');
+  if(found.files?.length)return found.files[0].id;
+  const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[root]})});
+  const folder=await created.json(); if(!created.ok||!folder.id)throw new Error('Could not create the district Drive folder.');
+  return folder.id;
+}
+
 function districtFolderName(d) { return String(d||"Unassigned").replace(/[\\/:*?"<>|]/g,"_").slice(0,80); }
 
 async function route(req,env) {
   const url=new URL(req.url), path=url.pathname, method=req.method;
   if(path==="/api/health")return response({success:true,service:"Beneficiary Management API",database:"D1"});
+  // Public registration services. No staff session is required for these routes.
+  if(path==="/api/public/form-data"&&method==="GET"){
+    const districts=(await env.DB.prepare(`SELECT DistrictName AS name FROM Districts WHERE Active=1 UNION SELECT DISTINCT "District Name" AS name FROM Location_Master WHERE trim(coalesce("District Name",''))<>'' ORDER BY name`).all()).results.map(x=>x.name);
+    const locationMaster=(await env.DB.prepare('SELECT "S.No", "District Name", geography, "HUD Name", "Block Name", "PHC Name", "HSC Name", "NIN No", "HMIS Code" FROM Location_Master ORDER BY "District Name", geography, "HUD Name", "Block Name", "PHC Name", "HSC Name"').all()).results;
+    return response({ok:true,districts,locationMaster});
+  }
+  if(path==="/api/public/register"&&method==="POST"){
+    const d=await readBody(req);
+    const required=['DistrictName','InstitutionDistrictName','MemberName','BirthDistrict','DateOfBirth','Gender','MobileNumber','RationCardNumber'];
+    for(const k of required)if(!String(d[k]||'').trim())return fail(`${k} is required.`);
+    if(!/^[6-9]\d{9}$/.test(String(d.MobileNumber)))return fail('Enter a valid 10-digit mobile number.');
+    if(String(d.AadhaarNumber||'').replace(/\D/g,'')!==String(d.ConfirmAadhaarNumber||'').replace(/\D/g,''))return fail('Aadhaar confirmation does not match.');
+    if(String(d.RationCardNumber||'').trim().toUpperCase()!==String(d.ConfirmRationCardNumber||'').trim().toUpperCase())return fail('Ration card confirmation does not match.');
+    if(d.consentAccepted!==true)return fail('Applicant consent is required.');
+    if(String(d.RationCardNumber).length>40)return fail('Ration card number is too long.');
+    if(!Array.isArray(d.familyMembers)||d.familyMembers.length<1||d.familyMembers.length>50)return fail('Enter between 1 and 50 family members.');
+    const recordId='MTM-'+new Date().toISOString().slice(0,10).replaceAll('-','')+'-'+crypto.randomUUID().slice(0,8).toUpperCase();
+    let encrypted; try{encrypted=await encryptAadhaar(d.AadhaarNumber,env);}catch(e){return fail(e.message,503);}
+    const docs=d.documents||{};
+    if(!docs.AadhaarFront||!docs.AadhaarBack)return fail('Aadhaar front and back documents are mandatory.');
+    try{
+      const folder=env[`DRIVE_FOLDER_${String(d.DistrictName).toUpperCase().replace(/[^A-Z0-9]/g,'_')}`]||await ensureDistrictDriveFolder(env,d.DistrictName);
+      const uploaded={};
+      for(const [key,type] of [['AadhaarFront','AADHAAR_FRONT'],['AadhaarBack','AADHAAR_BACK'],['RationFront','RATION_FRONT'],['RationBack','RATION_BACK']]){
+        if(docs[key])uploaded[key]=await publicDriveUpload(env,docs[key],folder,recordId,type);
+      }
+      const cols=['RecordId','SchemeName','StateName','DistrictName','MemberName','DateOfBirth','Gender','AadhaarNumber','RationCardNumber','MobileNumber','MultipleWorkersInFamily','Status','CreatedBy','InstitutionDistrictName','BirthDistrict','Geography','HUDName','BlockName','PHCName','SectorName','HSCName','NINNumber','HMISCode','ConsentAccepted'];
+      const vals=[recordId,'MTM','TAMIL NADU',d.DistrictName,String(d.MemberName).trim().toUpperCase(),d.DateOfBirth,d.Gender,encrypted,String(d.RationCardNumber).trim().toUpperCase(),String(d.MobileNumber),d.MultipleWorkersInFamily||'NO','VERIFICATION_PENDING','PUBLIC',d.InstitutionDistrictName,d.BirthDistrict,d.Geography||'',d.HUDName||'',d.BlockName||'',d.PHCName||'',d.SectorName||'',d.HSCName||'',d.NINNumber||'',d.HMISCode||'',1];
+      await env.DB.prepare(`INSERT INTO Beneficiary_Data(${cols.map(x=>'"'+x+'"').join(',')}) VALUES(${cols.map(()=>'?').join(',')})`).bind(...vals).run();
+      const docUrlFields={AadhaarFront:'AadhaarFrontUrl',AadhaarBack:'AadhaarBackUrl',RationFront:'RationFrontUrl',RationBack:'RationBackUrl'};
+      for(const [key,type] of [['AadhaarFront','AADHAAR_FRONT'],['AadhaarBack','AADHAAR_BACK'],['RationFront','RATION_FRONT'],['RationBack','RATION_BACK']])if(uploaded[key]){
+        const f=uploaded[key], privateUrl=`https://drive.google.com/file/d/${f.id}/view`;
+        await env.DB.prepare('INSERT INTO Document_Uploads(DocumentId,RecordId,DocumentType,FileName,DriveFileId,DriveUrl,UploadedBy) VALUES(?,?,?,?,?,?,?)').bind(uid('doc_'),recordId,type,docs[key].name||type,f.id,privateUrl,'PUBLIC').run();
+        await env.DB.prepare(`UPDATE Beneficiary_Data SET "${docUrlFields[key]}"=? WHERE RecordId=?`).bind(privateUrl,recordId).run();
+      }
+      const fam=[]; for(const f of d.familyMembers){fam.push(env.DB.prepare('INSERT INTO Family_Members(FamilyMemberId,RecordId,FamilyMemberName,Relationship,Gender,DateOfBirth,WorkerCategory,CreatedBy) VALUES(?,?,?,?,?,?,?,?)').bind(uid('fam_'),recordId,String(f.FamilyMemberName||f.name||'').trim().toUpperCase(),f.Relationship||f.relationship||'',f.Gender||f.gender||'',f.DateOfBirth||f.dob||'',f.WorkerCategory||f.workerCategory||'', 'PUBLIC'));}
+      if(fam.length)await env.DB.batch(fam);
+      await env.DB.prepare('INSERT INTO Verification_Log(LogId,RecordId,Action,Remarks,ActionBy) VALUES(?,?,?,?,?)').bind(uid('vlog_'),recordId,'PUBLIC_SUBMITTED','Public application submitted','PUBLIC').run();
+      return response({ok:true,success:true,recordId,message:'Application submitted successfully.'},201);
+    }catch(e){
+      await env.DB.prepare('DELETE FROM Beneficiary_Data WHERE RecordId=?').bind(recordId).run().catch(()=>{});
+      return fail('Registration could not be completed: '+e.message,502);
+    }
+  }
+  if(path==="/api/public/track"&&method==="POST"){
+    const d=await readBody(req), id=String(d.recordId||'').trim().toUpperCase(), mobile=String(d.mobile||'').replace(/\D/g,'');
+    if(!id||!/^[6-9]\d{9}$/.test(mobile))return fail('Application ID and valid registered mobile number are required.');
+    const rec=await env.DB.prepare('SELECT RecordId,MemberName,DistrictName,Status,CreatedAt,UpdatedAt,VerifierRemarks FROM Beneficiary_Data WHERE upper(RecordId)=? AND MobileNumber=?').bind(id,mobile).first();
+    if(!rec)return fail('Application not found. Check the Application ID and registered mobile number.',404);
+    const logs=(await env.DB.prepare('SELECT Action,Remarks,ActionAt FROM Verification_Log WHERE RecordId=? ORDER BY ActionAt').bind(id).all()).results;
+    const history=logs.map(x=>({action:x.Action==='PUBLIC_SUBMITTED'?'SUBMITTED':x.Action,remarks:x.Remarks||'',actionAt:x.ActionAt}));
+    return response({ok:true,application:{recordId:rec.RecordId,memberName:rec.MemberName,districtName:rec.DistrictName,submittedAt:rec.CreatedAt,updatedAt:rec.UpdatedAt||rec.CreatedAt,status:rec.Status,verifierRemarks:rec.Status==='UPDATE_PENDING'?(rec.VerifierRemarks||''):'',record:null},history});
+  }
+  if(path==="/api/public/institution-dashboard"&&method==="GET"){
+    const district=url.searchParams.get('district')||'ALL', search=url.searchParams.get('search')||'';
+    let sql=`SELECT DistrictName AS district,COALESCE(Geography,'') AS geography,COALESCE(HUDName,'') AS hud,COALESCE(BlockName,'') AS block,COALESCE(PHCName,'') AS phc,COALESCE(NULLIF(HSCName,''),SectorName,'') AS hsc,COUNT(*) AS records,SUM(CASE WHEN Status='APPROVED' THEN 1 ELSE 0 END) AS approved FROM Beneficiary_Data WHERE 1=1`;
+    const binds=[]; if(district!=='ALL'){sql+=' AND DistrictName=?';binds.push(district);} if(search){sql+=' AND (HUDName LIKE ? OR BlockName LIKE ? OR PHCName LIKE ? OR HSCName LIKE ? OR SectorName LIKE ?)';binds.push(...Array(5).fill('%'+search+'%'));}
+    sql+=' GROUP BY DistrictName,Geography,HUDName,BlockName,PHCName,HSCName,SectorName ORDER BY DistrictName,HUDName,BlockName,PHCName';
+    const rows=(await env.DB.prepare(sql).bind(...binds).all()).results;
+    const totals={records:0,documents:0,aadhaarFront:0,aadhaarBack:0,rationFront:0,rationBack:0,missingAadhaar:0};
+    for(const row of rows)totals.records+=Number(row.records||0);
+    const docs=(await env.DB.prepare(`SELECT d.DocumentType,COUNT(*) AS n FROM Document_Uploads d JOIN Beneficiary_Data b ON b.RecordId=d.RecordId WHERE (?='ALL' OR b.DistrictName=?) GROUP BY d.DocumentType`).bind(district,district).all()).results;
+    for(const d of docs){totals.documents+=Number(d.n);if(d.DocumentType==='AADHAAR_FRONT')totals.aadhaarFront=Number(d.n);if(d.DocumentType==='AADHAAR_BACK')totals.aadhaarBack=Number(d.n);if(d.DocumentType==='RATION_FRONT')totals.rationFront=Number(d.n);if(d.DocumentType==='RATION_BACK')totals.rationBack=Number(d.n);}
+    return response({ok:true,rows,totals});
+  }
+  if(path==="/api/public/district-report"&&method==="GET"){
+    const rows=(await env.DB.prepare(`SELECT DistrictName AS district,COUNT(*) AS total,SUM(CASE WHEN Status IN ('DRAFT','VERIFICATION_PENDING') THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN Status='UPDATE_PENDING' THEN 1 ELSE 0 END) AS returned,SUM(CASE WHEN Status='VERIFIED' THEN 1 ELSE 0 END) AS verified,SUM(CASE WHEN Status='APPROVED' THEN 1 ELSE 0 END) AS approved FROM Beneficiary_Data GROUP BY DistrictName ORDER BY DistrictName`).all()).results;
+    const totals=rows.reduce((a,r)=>{for(const k of ['total','pending','returned','verified','approved'])a[k]+=Number(r[k]||0);return a;},{total:0,pending:0,returned:0,verified:0,approved:0});
+    return response({ok:true,generatedAt:new Date().toISOString(),totals,rows});
+  }
   if(path==="/api/auth/request-otp"&&method==="POST"){
     const {email}=await readBody(req); const clean=String(email||"").trim().toLowerCase();
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean))return fail("Enter a valid email address.");
@@ -128,11 +237,31 @@ async function route(req,env) {
   }
   const user=await getUser(req,env);
   if(path.startsWith("/api/")&&!user)return fail("Authentication required.",401);
+  if(path==="/api/admin/security/encrypt-legacy-aadhaar"&&method==="POST"){
+    if(user.Role!=="ADMIN")return fail("Only ADMIN can run the legacy Aadhaar encryption migration.",403);
+    const rows=(await env.DB.prepare("SELECT RecordId,AadhaarNumber FROM Beneficiary_Data WHERE AadhaarNumber IS NOT NULL AND AadhaarNumber<>'' AND AadhaarNumber NOT LIKE 'enc:v1:%' LIMIT 200").all()).results;
+    let migrated=0,skipped=0; const updates=[];
+    for(const row of rows){
+      const digits=String(row.AadhaarNumber).replace(/\D/g,'');
+      if(!/^\d{12}$/.test(digits)){skipped++;continue;}
+      updates.push(env.DB.prepare("UPDATE Beneficiary_Data SET AadhaarNumber=? WHERE RecordId=?").bind(await encryptAadhaar(digits,env),row.RecordId)); migrated++;
+    }
+    if(updates.length)await env.DB.batch(updates);
+    const remaining=await env.DB.prepare("SELECT COUNT(*) AS n FROM Beneficiary_Data WHERE AadhaarNumber IS NOT NULL AND AadhaarNumber<>'' AND AadhaarNumber NOT LIKE 'enc:v1:%'").first();
+    await audit(env,user,"ENCRYPT_LEGACY_AADHAAR",null,{migrated,skipped,remaining:Number(remaining.n||0)});
+    return response({success:true,migrated,skipped,remaining:Number(remaining.n||0),message:"Process at most 200 legacy rows per request; repeat until remaining is zero. Review skipped rows manually."});
+  }
   if(path==="/api/auth/me")return response({success:true,user:{UserId:user.UserId,Email:user.Email,DisplayName:user.DisplayName,Role:user.Role,Districts:user.Districts}});
   if(path==="/api/auth/logout"&&method==="POST"){
     const token=(req.headers.get("authorization")||"").slice(7);
     await env.DB.prepare("UPDATE Sessions SET Revoked=1 WHERE TokenHash=?").bind(await sha(token)).run();
     return response({success:true});
+  }
+  if(path==="/api/auth/heartbeat"&&method==="POST"){
+    const token=(req.headers.get("authorization")||"").slice(7);
+    const expires=Date.now()+Number(env.SESSION_EXPIRY_HOURS||12)*3600000;
+    await env.DB.prepare("UPDATE Sessions SET ExpiresAt=? WHERE TokenHash=? AND Revoked=0").bind(expires,await sha(token)).run();
+    return response({success:true,expiresAt:expires});
   }
   if(path==="/api/beneficiaries"&&method==="GET"){
     const district=url.searchParams.get("district")||"", q=url.searchParams.get("q")||"";
@@ -151,7 +280,7 @@ async function route(req,env) {
     const d=await readBody(req); if(!d.RecordId||!d.MemberName||!d.DistrictName)return fail("RecordId, MemberName and DistrictName are required.");
     if(!allowedDistrict(user,d.DistrictName))return fail("District access denied.",403);
     const cols=TABLES.Beneficiary_Data.filter(k=>Object.hasOwn(d,k)&&!["Status","CreatedBy","CreatedAt","Version","ApprovedBy","ApprovedAt","VerifiedBy","VerifiedAt"].includes(k));
-    const vals=cols.map(k=>d[k]);
+    const vals=[]; for(const k of cols) vals.push(k==="AadhaarNumber"?await encryptAadhaar(d[k],env):d[k]);
     try{
       await env.DB.prepare(`INSERT INTO Beneficiary_Data(${cols.join(",")},Status,CreatedBy,Version) VALUES(${cols.map(()=>"?").join(",")},'DRAFT',?,1)`).bind(...vals,user.UserId).run();
     }catch{return fail("RecordId already exists or data is invalid.",409);}
@@ -162,7 +291,9 @@ async function route(req,env) {
   if(recordMatch&&method==="GET"){
     const id=decodeURIComponent(recordMatch[1]), row=await env.DB.prepare("SELECT * FROM Beneficiary_Data WHERE RecordId=?").bind(id).first();
     if(!row)return fail("Record not found.",404); if(!allowedDistrict(user,row.DistrictName))return fail("District access denied.",403);
-    return response({success:true,record:row});
+    const safeRecord={...row,AadhaarNumber:"",AadhaarMasked:"XXXX XXXX XXXX"};
+    safeRecord.FamilyMembers=(await env.DB.prepare('SELECT FamilyMemberName,Relationship,Gender,DateOfBirth,WorkerCategory FROM Family_Members WHERE RecordId=? ORDER BY CreatedAt').bind(id).all()).results;
+    return response({success:true,record:safeRecord});
   }
   if(path.match(/^\/api\/beneficiaries\/[^/]+\/request-correction$/)&&method==="POST"){
     if(!hasRole(user,"VERIFICATION"))return fail("Verification role required.",403);
@@ -192,8 +323,9 @@ async function route(req,env) {
     if(!changes.length||changes.some(([k])=>!allow.has(k)||!EDITABLE_CORRECTION_FIELDS.has(k)))return fail("Only fields selected by the Verification Officer may be changed.",403);
     const stmts=[];
     for(const [field,value] of changes){
-      stmts.push(env.DB.prepare(`UPDATE Beneficiary_Data SET "${field}"=?,UpdatedBy=?,UpdatedAt=CURRENT_TIMESTAMP,Version=Version+1 WHERE RecordId=?`).bind(String(value??""),user.UserId,request.RecordId));
-      stmts.push(env.DB.prepare("INSERT INTO Correction_History(HistoryId,RecordId,FieldName,OldValue,NewValue,UpdatedBy,Remarks) VALUES(?,?,?,?,?,?,?)").bind(uid("hist_"),request.RecordId,field,allow.get(field),String(value??""),user.UserId,String(d.remarks||"")));
+      const storedValue = field === "AadhaarNumber" ? await encryptAadhaar(value,env) : String(value??"");
+      stmts.push(env.DB.prepare(`UPDATE Beneficiary_Data SET "${field}"=?,UpdatedBy=?,UpdatedAt=CURRENT_TIMESTAMP,Version=Version+1 WHERE RecordId=?`).bind(storedValue,user.UserId,request.RecordId));
+      stmts.push(env.DB.prepare("INSERT INTO Correction_History(HistoryId,RecordId,FieldName,OldValue,NewValue,UpdatedBy,Remarks) VALUES(?,?,?,?,?,?,?)").bind(uid("hist_"),request.RecordId,field,allow.get(field),storedValue,user.UserId,String(d.remarks||"")));
     }
     stmts.push(env.DB.prepare("UPDATE Correction_Requests SET Status='UPDATED',ReviewedBy=?,ReviewedAt=CURRENT_TIMESTAMP WHERE RequestId=?").bind(user.UserId,rid));
     stmts.push(env.DB.prepare("UPDATE Beneficiary_Data SET Status='VERIFICATION_PENDING' WHERE RecordId=?").bind(request.RecordId));
@@ -311,6 +443,7 @@ async function route(req,env) {
     const format=(url.searchParams.get("format")||"json").toLowerCase(); if(!["json","csv","xlsx"].includes(format))return fail("Format must be json, csv or xlsx.");
     let rows=(await env.DB.prepare(`SELECT * FROM "${table}" LIMIT 10000`).all()).results;
     if(user.Role!=="ADMIN"&&table==="Beneficiary_Data"){let ds=[];try{ds=JSON.parse(user.Districts||"[]");}catch{}rows=rows.filter(r=>ds.includes("*")||ds.includes(r.DistrictName));}
+    if(table==="Beneficiary_Data") rows=rows.map(r=>({...r,AadhaarNumber:r.AadhaarNumber?"[ENCRYPTED / LEGACY VALUE - NOT EXPORTED]":""}));
     await env.DB.prepare("INSERT INTO Export_History(ExportId,TableName,Format,ExportedBy,RowCount) VALUES(?,?,?,?,?)").bind(uid("exp_"),table,format,user.UserId,rows.length).run();
     if(format==="json")return new Response(JSON.stringify(rows),{headers:{"content-type":"application/json","content-disposition":`attachment; filename="${table}.json"`}});
     if(format==="csv"){
