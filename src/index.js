@@ -76,7 +76,9 @@ async function googleAccessToken(env) {
   const form=new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,
     refresh_token:env.GOOGLE_REFRESH_TOKEN,grant_type:"refresh_token"});
   const r=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:form});
-  const j=await r.json(); if(!r.ok||!j.access_token)throw new Error("Google OAuth token refresh failed"); return j.access_token;
+  const j=await r.json();
+  if(!r.ok||!j.access_token)throw new Error(`Google OAuth token refresh failed (${r.status}): ${j?.error_description||j?.error||'unknown'}`);
+  return j.access_token;
 }
 async function sendOtp(env,email,code) {
   const token=await googleAccessToken(env);
@@ -92,8 +94,13 @@ async function driveUpload(env, file, folderId, fileName, mimeType) {
   const prefix=`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
   const suffix=`\r\n--${boundary}--`;
   const body=new Blob([prefix,file,suffix]);
-  const r=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",{method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":`multipart/related; boundary=${boundary}`},body});
-  const j=await r.json(); if(!r.ok)throw new Error("Google Drive upload failed"); return j;
+  const r=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink",{method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":`multipart/related; boundary=${boundary}`},body});
+  const text=await r.text();
+  if(!r.ok){
+    console.error("DRIVE UPLOAD ERROR", r.status, text);
+    throw new Error(`Google Drive upload failed (${r.status}): ${text.slice(0,400)}`);
+  }
+  return JSON.parse(text);
 }
 
 async function encryptAadhaar(value, env) {
@@ -130,7 +137,7 @@ async function ensureDistrictDriveFolder(env, district) {
     'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(query) +
     '&fields=files(id,name)&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true',
     { headers: { authorization: `Bearer ${token}` } });
-  const listText = await list.text();                 // read once
+  const listText = await list.text();               // read the body once
   if (!list.ok) {
     console.error("DRIVE FOLDER SEARCH ERROR", list.status, listText);
     throw new Error(`Drive folder search failed (${list.status}): ${listText.slice(0, 400)}`);
@@ -152,6 +159,7 @@ async function ensureDistrictDriveFolder(env, district) {
   if (!folder.id) throw new Error('Drive folder create returned no id.');
   return folder.id;
 }
+
 function districtFolderName(d) { return String(d||"Unassigned").replace(/[\\/:*?"<>|]/g,"_").slice(0,80); }
 
 async function route(req,env) {
