@@ -127,7 +127,18 @@ async function ensureDistrictDriveFolder(env, district) {
   const esc=name.replaceAll("\\","\\\\").replaceAll("'","\\'");
   const query=`name='${esc}' and mimeType='application/vnd.google-apps.folder' and '${root}' in parents and trashed=false`;
   const list=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(query)+'&fields=files(id,name)&pageSize=10',{headers:{authorization:`Bearer ${token}`}});
-  const found=await list.json(); if(!list.ok)throw new Error('Could not locate the district Drive folder.');
+  const found=await list.json(); if (!list.ok) {
+  const errorBody = await list.text();
+
+  console.error("GOOGLE DRIVE FOLDER SEARCH ERROR", {
+    status: list.status,
+    response: errorBody
+  });
+
+  throw new Error(
+    `Google Drive folder search failed (${list.status}): ${errorBody}`
+  );
+};
   if(found.files?.length)return found.files[0].id;
   const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[root]})});
   const folder=await created.json(); if(!created.ok||!folder.id)throw new Error('Could not create the district Drive folder.');
