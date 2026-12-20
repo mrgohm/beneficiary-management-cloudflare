@@ -12,12 +12,12 @@
     {
       "binding": "DB",
       "database_name": "beneficiary-management-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "6a63dace-3e77-42c1-8c94-c933e6521b48",
       "migrations_dir": "migrations"
     }
   ],
   "vars": {
-    "GOOGLE_DRIVE_ROOT_FOLDER_ID": "REPLACE_WITH_PRIVATE_DRIVE_ROOT_FOLDER_ID",
+    "GOOGLE_DRIVE_ROOT_FOLDER_ID": "1DEIjraC6QBh3MmHULVVsD2jugm_0SLu4",
     "OTP_EXPIRY_MINUTES": "5",
     "SESSION_EXPIRY_HOURS": "12"
   }
