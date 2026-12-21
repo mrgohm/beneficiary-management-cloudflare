@@ -4401,5 +4401,104 @@ function dtDownloadErrors() {
 })();
 </script>
 
+<script>
+/* Ration card number reader: reads the number from the uploaded ration card photo IN THE BROWSER (Tesseract.js),
+   shows what it found with a "Use this" button, and compares it with the typed number. Advisory only: it never blocks
+   submission and never saves or sends anything. There is no checksum for ration numbers, so always check the result. */
+(function () {
+  const fileEl = document.getElementById('file-RationFront');
+  const drop = document.getElementById('drop-entry-RationFront');
+  const numEl = document.getElementById('rationCardNumber');
+  if (!fileEl || !drop || !numEl) { console.warn('[Ration reader] fields not found'); return; }
+  const box = document.createElement('div'); box.className = 'hidden'; drop.parentNode.appendChild(box);
+  let found = [], busy = false;
+  const norm = v => String(v || '').replace(/[\s-]/g, '').toUpperCase();
+
+  function frame(kind) {
+    const cls = { info: 'bg-slate-50 text-slate-600 border border-slate-200', ok: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
+                  warn: 'bg-amber-50 text-amber-800 border border-amber-300', bad: 'bg-rose-50 text-rose-700 border border-rose-200' }[kind];
+    box.className = 'mt-2 rounded-lg px-3 py-2 text-xs font-semibold ' + cls; box.textContent = '';
+  }
+  function say(kind, text) { frame(kind); box.textContent = text; }
+  function render() {
+    if (!found.length || !fileEl.files.length) return;
+    const typed = norm(numEl.value), hit = found.some(f => f === typed);
+    frame(!typed || hit ? 'ok' : 'warn');
+    const head = document.createElement('div');
+    head.textContent = hit ? 'Ration card number read from card: ' + typed + ' - matches the number you typed.'
+      : (typed ? 'Ration card number read from card does NOT match what you typed. Please check both.' : 'Ration card number read from card (please check):');
+    box.appendChild(head);
+    if (!hit) {
+      const row = document.createElement('div'); row.className = 'mt-1 flex flex-wrap gap-2';
+      found.slice(0, 3).forEach(v => {
+        const b = document.createElement('button'); b.type = 'button';
+        b.className = 'rounded-md bg-white border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-800 hover:bg-mtm-50';
+        b.textContent = 'Use ' + v; b.onclick = () => { numEl.value = v; numEl.dispatchEvent(new Event('input', { bubbles: true })); render(); };
+        row.appendChild(b);
+      });
+      box.appendChild(row);
+    }
+  }
+
+  async function loadOcr() {
+    if (window.Tesseract) return;
+    await new Promise((ok, no) => {
+      const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+      s.onload = ok; s.onerror = () => no(new Error('Reader could not be loaded (internet or firewall). Type the number carefully.'));
+      document.head.appendChild(s);
+    });
+  }
+  async function toCanvas(file, maxSide) {
+    const bmp = await createImageBitmap(file), scale = Math.min(2, maxSide / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.35)'; g.drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  }
+  // Numbers that are NOT the ration card number: the typed Aadhaar, the typed mobile, any valid-looking 12-digit Aadhaar
+  const D = [[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],[5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]];
+  const P = [[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]];
+  const verhoeff = s => { let c = 0; s.split('').reverse().forEach((n, i) => { c = D[c][P[i % 8][+n]]; }); return c === 0; };
+  function candidates(text) {
+    const skip = new Set(['aadhaarNumber', 'confirmAadhaarNumber', 'mobileNumber'].map(id => norm(document.getElementById(id)?.value)).filter(Boolean));
+    const out = [], add = (raw, score) => {
+      const v = norm(raw);
+      if (v.length < 8 || v.length > 12 || skip.has(v) || (/^\d{12}$/.test(v) && /^[2-9]/.test(v) && verhoeff(v))) return;
+      const e = out.find(o => o.v === v); if (e) e.score = Math.max(e.score, score); else out.push({ v, score });
+    };
+    let m;
+    const lab = /card\s*(?:no|number|num|#)\.?\s*[:\-]?\s*([A-Z0-9][A-Z0-9 \-]{6,16})/gi;   // number written next to "Card No"
+    while ((m = lab.exec(text))) add(m[1], 3);
+    const dig = /(?<![A-Z0-9])(\d{4}[\s-]\d{4}[\s-]\d{2,4}|\d{10,12})(?![A-Z0-9])/gi;        // 10-12 digits, plain or grouped
+    while ((m = dig.exec(text))) add(m[1], 2);
+    const mix = /(?<![A-Z0-9])(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{8,12}(?![A-Z0-9])/g;   // letters + digits
+    while ((m = mix.exec(text.toUpperCase()))) add(m[0], 1);
+    return out.sort((a, b) => b.score - a.score).map(o => o.v);
+  }
+  async function readCard(file) {
+    const worker = await Tesseract.createWorker('eng');
+    try {
+      let c = candidates((await worker.recognize(await toCanvas(file, 2000))).data.text || '');
+      if (c.length) return c;
+      await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -', tessedit_pageseg_mode: '11' });
+      return candidates((await worker.recognize(await toCanvas(file, 2400))).data.text || '');
+    } finally { await worker.terminate(); }
+  }
+
+  fileEl.addEventListener('change', async () => {
+    found = [];
+    const file = fileEl.files && fileEl.files[0];
+    if (!file) { box.className = 'hidden'; return; }
+    if (!/^image\//.test(file.type)) return say('info', 'PDF cannot be read automatically. Make sure the number you type matches the card.');
+    if (busy) return; busy = true;
+    say('info', 'Reading ration card number... (first time may take 10-20 seconds)');
+    try {
+      await loadOcr(); found = await readCard(file);
+      if (found.length) render(); else say('bad', 'Could not find the ration card number. Upload a clear, straight photo of the card FRONT, or type the number carefully.');
+    } catch (e) { console.error('[Ration reader]', e); say('bad', e.message || 'Could not read the card.'); }
+    finally { busy = false; }
+  });
+  ['rationCardNumber', 'confirmRationCardNumber'].forEach(id => document.getElementById(id)?.addEventListener('input', render));
+})();
+</script>
 </body>
 </html>
