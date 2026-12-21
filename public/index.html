@@ -4315,16 +4315,17 @@ function dtDownloadErrors() {
 (function () {
   const fileEl = document.getElementById('file-AadhaarFront');
   const drop = document.getElementById('drop-entry-AadhaarFront');
-  if (!fileEl || !drop) return;
+  if (!fileEl || !drop) { console.warn('[Aadhaar reader] upload field not found'); return; }
   const box = document.createElement('div');
-  box.className = 'mt-2 rounded-lg px-3 py-2 text-xs font-semibold hidden';
+  box.className = 'hidden';
   drop.parentNode.appendChild(box);
-  let readNumber = '', busy = false;
+  let readNumber = '', readValid = false, busy = false;
 
-  // Verhoeff checksum: every real Aadhaar passes it, so OCR misreads are rejected
+  // Verhoeff checksum: every real Aadhaar passes it, so OCR misreads are detected
   const D = [[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],[5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]];
   const P = [[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]];
   const verhoeff = s => { let c = 0; s.split('').reverse().forEach((n, i) => { c = D[c][P[i % 8][+n]]; }); return c === 0; };
+  const masked = n => 'XXXX XXXX ' + n.slice(-4);
 
   function show(kind, text) {
     const cls = { info: 'bg-slate-50 text-slate-600 border border-slate-200', ok: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
@@ -4332,14 +4333,13 @@ function dtDownloadErrors() {
     box.className = 'mt-2 rounded-lg px-3 py-2 text-xs font-semibold ' + cls;
     box.textContent = text;
   }
-  const masked = n => 'XXXX XXXX ' + n.slice(-4);
-
   function compare() {
     if (!readNumber || !fileEl.files.length) return;
+    const label = readValid ? 'Aadhaar read from card: ' : 'Aadhaar read from card (not fully certain, please check): ';
     const typed = (document.getElementById('aadhaarNumber')?.value || '').replace(/\D/g, '');
-    if (typed.length !== 12) return show('ok', 'Aadhaar read from card: ' + masked(readNumber));
-    if (typed === readNumber) show('ok', 'Aadhaar read from card: ' + masked(readNumber) + ' - matches the number you typed.');
-    else show('warn', 'Aadhaar read from card: ' + masked(readNumber) + ' - does NOT match the number you typed. Please check both.');
+    if (typed.length !== 12) return show(readValid ? 'ok' : 'warn', label + masked(readNumber));
+    if (typed === readNumber) show(readValid ? 'ok' : 'warn', label + masked(readNumber) + ' - matches the number you typed.');
+    else show('warn', label + masked(readNumber) + ' - does NOT match the number you typed. Please check both.');
   }
 
   async function loadOcr() {
@@ -4347,37 +4347,54 @@ function dtDownloadErrors() {
     await new Promise((ok, no) => {
       const s = document.createElement('script');
       s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-      s.onload = ok; s.onerror = () => no(new Error('Reader could not be loaded. Check your internet connection.'));
+      s.onload = ok; s.onerror = () => no(new Error('Reader could not be loaded (internet or firewall). Type the Aadhaar number carefully.'));
       document.head.appendChild(s);
     });
   }
-  async function toCanvas(file) {              // shrink big phone photos + greyscale = faster, more accurate OCR
-    const bmp = await createImageBitmap(file), scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.2)'; g.drawImage(bmp, 0, 0, c.width, c.height);
+  // crop from `top` (0..1) to the bottom of the photo, shrink/enlarge to maxSide, greyscale + contrast
+  async function toCanvas(file, top, maxSide) {
+    const bmp = await createImageBitmap(file), sy = Math.round(bmp.height * top), sh = bmp.height - sy;
+    const scale = maxSide / Math.max(bmp.width, sh), c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(sh * scale);
+    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.35)';
+    g.drawImage(bmp, 0, sy, bmp.width, sh, 0, 0, c.width, c.height);
     return c;
   }
-  function pickAadhaar(text) {
-    const re = /(?<!\d)(\d{4})[\s-]*(\d{4})[\s-]*(\d{4})(?![\s-]*\d)/g; let m;
-    while ((m = re.exec(text))) { const n = m[1] + m[2] + m[3]; if (/^[2-9]/.test(n) && verhoeff(n)) return n; }
-    return '';
+  // returns { n, valid }: valid = passes Aadhaar checksum; otherwise first 12-digit guess (or '')
+  function pick(text) {
+    const re = /(?<!\d)(\d{4})[\s-]*(\d{4})[\s-]*(\d{4})(?![\s-]*\d)/g; let m, guess = '';
+    while ((m = re.exec(text))) {
+      const n = m[1] + m[2] + m[3]; if (!/^[2-9]/.test(n)) continue;
+      if (verhoeff(n)) return { n, valid: true };
+      if (!guess) guess = n;
+    }
+    return { n: guess, valid: false };
+  }
+  async function readCard(file) {
+    const worker = await Tesseract.createWorker('eng');
+    try {
+      const r1 = pick((await worker.recognize(await toCanvas(file, 0, 1800))).data.text || '');      // pass 1: whole card
+      if (r1.valid) return r1;
+      await worker.setParameters({ tessedit_char_whitelist: '0123456789 ', tessedit_pageseg_mode: '6' });
+      const r2 = pick((await worker.recognize(await toCanvas(file, 0.45, 2400))).data.text || '');   // pass 2: lower half, digits only
+      return r2.valid ? r2 : (r1.n ? r1 : r2);
+    } finally { await worker.terminate(); }
   }
 
   fileEl.addEventListener('change', async () => {
-    readNumber = '';
+    readNumber = ''; readValid = false;
     const file = fileEl.files && fileEl.files[0];
     if (!file) { box.className = 'hidden'; return; }
     if (!/^image\//.test(file.type)) return show('info', 'PDF cannot be read automatically. Make sure the Aadhaar you type matches the card.');
     if (busy) return; busy = true;
-    show('info', 'Reading Aadhaar number from the card... (first time may take a few seconds)');
+    show('info', 'Reading Aadhaar number from the card... (first time may take 10-20 seconds)');
     try {
       await loadOcr();
-      const canvas = await toCanvas(file);
-      const { data } = await Tesseract.recognize(canvas, 'eng');
-      readNumber = pickAadhaar(data.text || '');
+      const r = await readCard(file);
+      readNumber = r.n; readValid = r.valid;
       if (readNumber) compare();
-      else show('bad', 'Could not read a valid Aadhaar number. Upload a clear, straight, well-lit photo of the FRONT side, or type the number carefully.');
-    } catch (e) { show('bad', e.message || 'Could not read the card.'); }
+      else show('bad', 'Could not read the Aadhaar number. Upload a clear, straight, well-lit photo of the FRONT side (number fully visible, no glare), or type it carefully.');
+    } catch (e) { console.error('[Aadhaar reader]', e); show('bad', e.message || 'Could not read the card.'); }
     finally { busy = false; }
   });
   ['aadhaarNumber', 'confirmAadhaarNumber'].forEach(id => document.getElementById(id)?.addEventListener('input', compare));
