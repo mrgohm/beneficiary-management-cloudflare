@@ -1,5 +1,7 @@
 import * as XLSX from "xlsx";
 import { handleAdminTransfer } from "./adminTransfer.js";
+import { handleInstitutionUsers } from "./institutionUsers.js";
+import { handleInstitutionDashboard } from "./institutionDashboard.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const TABLES = {
@@ -266,6 +268,10 @@ async function route(req,env) {
   if(path.startsWith("/api/")&&!user)return fail("Authentication required.",401);
   const transfer=await handleAdminTransfer(req,env,user,url,{response,fail,audit,uid});
   if(transfer)return transfer;
+  const iuRes=await handleInstitutionUsers(req,env,user,url,{response,fail,audit,uid});
+  if(iuRes)return iuRes;
+  const idRes=await handleInstitutionDashboard(req,env,user,url,{response,fail});
+  if(idRes)return idRes;
   if(path==="/api/admin/security/encrypt-legacy-aadhaar"&&method==="POST"){
     if(user.Role!=="ADMIN")return fail("Only ADMIN can run the legacy Aadhaar encryption migration.",403);
     const rows=(await env.DB.prepare("SELECT RecordId,AadhaarNumber FROM Beneficiary_Data WHERE AadhaarNumber IS NOT NULL AND AadhaarNumber<>'' AND AadhaarNumber NOT LIKE 'enc:v1:%' LIMIT 200").all()).results;
