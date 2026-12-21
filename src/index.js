@@ -493,7 +493,11 @@ async function route(req,env) {
     if(user.Role!=="ADMIN")return fail("Only ADMIN can view audit log.",403);
     return response({success:true,rows:(await env.DB.prepare("SELECT * FROM Audit_Log ORDER BY CreatedAt DESC LIMIT 500").all()).results});
   }
-  if(path.startsWith("/api/"))return fail("API route not found.",404);
+ 
+  const user=await getUser(req,env);
+if(path.startsWith("/api/")&&!user)return fail("Authentication required.",401);
+const transfer = await handleAdminTransfer(req, env, user, url, { response, fail, audit, uid });
+if (transfer) return transfer;
   return env.ASSETS.fetch(req);
 }
 
