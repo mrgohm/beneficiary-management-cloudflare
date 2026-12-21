@@ -1411,6 +1411,10 @@
           return {ok:true,user:normalizeUser(me.user),districts:normalizeUser(me.user)?.districts?.includes('*')?pub.districts:normalizeUser(me.user)?.districts,allDistricts:pub.districts,locationMaster:pub.locationMaster,stats:{}};
         }
         case 'logout': await request('/api/auth/logout',{method:'POST'}); return {ok:true};
+          case 'adminTransferInfo': return request('/api/admin/transfer/info');
+case 'adminExportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/export?offset='+args[2]+'&limit='+args[3]);
+case 'adminImportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/import',{method:'POST',body:JSON.stringify({headers:args[2],rows:args[3],...(args[4]||{})})});
+case 'adminBackupSpreadsheet': throw new Error('Spreadsheet backup is not used on Cloudflare. Export each table as CSV instead.');
         case 'keepSessionAlive': await request('/api/auth/heartbeat',{method:'POST'}); return {ok:true};
         case 'listRecords': {
           const f=args[1]||{}; const params=new URLSearchParams({page:'1',limit:'100'});
