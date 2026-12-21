@@ -15,7 +15,6 @@
           fontFamily: {
             sans: ['Inter', 'system-ui', 'sans-serif'],
             display: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
-      
           },
           colors: {
             mtm: {
@@ -36,7 +35,7 @@
         }
       }
     };
-      </script>
+  </script>
   <style>
     body {
       background-color: #f8fafc;
@@ -1412,18 +1411,24 @@
           return {ok:true,user:normalizeUser(me.user),districts:normalizeUser(me.user)?.districts?.includes('*')?pub.districts:normalizeUser(me.user)?.districts,allDistricts:pub.districts,locationMaster:pub.locationMaster,stats:{}};
         }
         case 'logout': await request('/api/auth/logout',{method:'POST'}); return {ok:true};
-
-          case 'adminListUsers': return request('/api/admin/staff-users');
-case 'adminSaveUser': return request('/api/admin/staff-users',{method:'POST',body:JSON.stringify(args[1]||{})});
-case 'adminListRoles': return request('/api/admin/roles');
-case 'adminSaveRole': return request('/api/admin/roles',{method:'POST',body:JSON.stringify(args[1]||{})});
-case 'adminDeleteRole': return request('/api/admin/roles/'+encodeURIComponent(args[1])+'/delete',{method:'POST'});
-          case 'getInstitutionDashboard': { const f=args[1]||{}; const q=new URLSearchParams({district:f.district||'ALL',search:f.search||''}); return request('/api/institution/dashboard?'+q.toString()); }
-case 'getInstitutionRecordDocuments': return request('/api/institution/records/'+encodeURIComponent(args[1])+'/documents');
-          case 'adminTransferInfo': return request('/api/admin/transfer/info');
-case 'adminExportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/export?offset='+args[2]+'&limit='+args[3]);
-case 'adminImportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/import',{method:'POST',body:JSON.stringify({headers:args[2],rows:args[3],...(args[4]||{})})});
-case 'adminBackupSpreadsheet': throw new Error('Spreadsheet backup is not used on Cloudflare. Export each table as CSV instead.');
+        // ---- admin import / export (all tables) ----
+        case 'adminTransferInfo': return request('/api/admin/transfer/info');
+        case 'adminExportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/export?offset='+args[2]+'&limit='+args[3]);
+        case 'adminImportChunk': return request('/api/admin/transfer/'+encodeURIComponent(args[1])+'/import',{method:'POST',body:JSON.stringify({headers:args[2],rows:args[3],...(args[4]||{})})});
+        case 'adminBackupSpreadsheet': throw new Error('Spreadsheet backup is not used on Cloudflare. Export each table as CSV instead.');
+        // ---- institution users ----
+        case 'institutionUserList': return request('/api/admin/institution-users');
+        case 'institutionUserSave': return request('/api/admin/institution-users',{method:'POST',body:JSON.stringify(args[1]||{})});
+        case 'institutionUserDeactivate': return request('/api/admin/institution-users/'+encodeURIComponent(args[1])+'/deactivate',{method:'POST'});
+        // ---- institution dashboard ----
+        case 'getInstitutionDashboard': { const f=args[1]||{}; const q=new URLSearchParams({district:f.district||'ALL',search:f.search||''}); return request('/api/institution/dashboard?'+q.toString()); }
+        case 'getInstitutionRecordDocuments': return request('/api/institution/records/'+encodeURIComponent(args[1])+'/documents');
+        // ---- staff users and roles ----
+        case 'adminListUsers': return request('/api/admin/staff-users');
+        case 'adminSaveUser': return request('/api/admin/staff-users',{method:'POST',body:JSON.stringify(args[1]||{})});
+        case 'adminListRoles': return request('/api/admin/roles');
+        case 'adminSaveRole': return request('/api/admin/roles',{method:'POST',body:JSON.stringify(args[1]||{})});
+        case 'adminDeleteRole': return request('/api/admin/roles/'+encodeURIComponent(args[1])+'/delete',{method:'POST'});
         case 'keepSessionAlive': await request('/api/auth/heartbeat',{method:'POST'}); return {ok:true};
         case 'listRecords': {
           const f=args[1]||{}; const params=new URLSearchParams({page:'1',limit:'100'});
