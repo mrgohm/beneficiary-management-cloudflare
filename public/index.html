@@ -1412,6 +1412,12 @@
           return {ok:true,user:normalizeUser(me.user),districts:normalizeUser(me.user)?.districts?.includes('*')?pub.districts:normalizeUser(me.user)?.districts,allDistricts:pub.districts,locationMaster:pub.locationMaster,stats:{}};
         }
         case 'logout': await request('/api/auth/logout',{method:'POST'}); return {ok:true};
+
+          case 'adminListUsers': return request('/api/admin/staff-users');
+case 'adminSaveUser': return request('/api/admin/staff-users',{method:'POST',body:JSON.stringify(args[1]||{})});
+case 'adminListRoles': return request('/api/admin/roles');
+case 'adminSaveRole': return request('/api/admin/roles',{method:'POST',body:JSON.stringify(args[1]||{})});
+case 'adminDeleteRole': return request('/api/admin/roles/'+encodeURIComponent(args[1])+'/delete',{method:'POST'});
           case 'getInstitutionDashboard': { const f=args[1]||{}; const q=new URLSearchParams({district:f.district||'ALL',search:f.search||''}); return request('/api/institution/dashboard?'+q.toString()); }
 case 'getInstitutionRecordDocuments': return request('/api/institution/records/'+encodeURIComponent(args[1])+'/documents');
           case 'adminTransferInfo': return request('/api/admin/transfer/info');
