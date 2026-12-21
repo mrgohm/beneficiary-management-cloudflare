@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import { handleAdminTransfer } from "./adminTransfer.js";
+
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const TABLES = {
   Beneficiary_Data: ["RecordId","SchemeName","StateName","DistrictName","MemberName","DateOfBirth","Gender","AadhaarNumber","RationCardNumber","MobileNumber","MultipleWorkersInFamily","AadhaarFrontUrl","AadhaarBackUrl","RationFrontUrl","RationBackUrl","Status","CreatedBy","CreatedAt","UpdatedBy","UpdatedAt","VerifiedBy","VerifiedAt","ApprovedBy","ApprovedAt","VerifierRemarks","CorrectionRemarks","Version","BirthDistrict","InstitutionDistrictName","HUDName","BlockName","PHCName","SectorName","HSCName","NINNumber","Geography","HMISCode"],
@@ -263,6 +264,8 @@ async function route(req,env) {
   }
   const user=await getUser(req,env);
   if(path.startsWith("/api/")&&!user)return fail("Authentication required.",401);
+  const transfer=await handleAdminTransfer(req,env,user,url,{response,fail,audit,uid});
+  if(transfer)return transfer;
   if(path==="/api/admin/security/encrypt-legacy-aadhaar"&&method==="POST"){
     if(user.Role!=="ADMIN")return fail("Only ADMIN can run the legacy Aadhaar encryption migration.",403);
     const rows=(await env.DB.prepare("SELECT RecordId,AadhaarNumber FROM Beneficiary_Data WHERE AadhaarNumber IS NOT NULL AND AadhaarNumber<>'' AND AadhaarNumber NOT LIKE 'enc:v1:%' LIMIT 200").all()).results;
@@ -493,11 +496,7 @@ async function route(req,env) {
     if(user.Role!=="ADMIN")return fail("Only ADMIN can view audit log.",403);
     return response({success:true,rows:(await env.DB.prepare("SELECT * FROM Audit_Log ORDER BY CreatedAt DESC LIMIT 500").all()).results});
   }
- 
-  const user=await getUser(req,env);
-if(path.startsWith("/api/")&&!user)return fail("Authentication required.",401);
-const transfer = await handleAdminTransfer(req, env, user, url, { response, fail, audit, uid });
-if (transfer) return transfer;
+  if(path.startsWith("/api/"))return fail("API route not found.",404);
   return env.ASSETS.fetch(req);
 }
 
