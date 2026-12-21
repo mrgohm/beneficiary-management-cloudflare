@@ -70,7 +70,7 @@ export async function handleAdminTransfer(req, env, user, url, h) {
     for (let i = 0; i < DATASETS.length; i++) {
       const d = DATASETS[i], m = await meta(env, d);
       datasets.push({ name: d.name, label: d.label, rows: counts[i].results[0].n, key: m.key,
-        headers: m.cols, sensitive: !!d.sensitive, appendOnly: !!d.appendOnly });
+        headers: m.cols, sensitive: !!d.sensitive, appendOnly: !!d.appendOnly, secrets: d.secret || [] });
     }
     return response({ success: true, datasets, exportChunk: EXPORT_CHUNK,
       importChunkAppend: IMPORT_CHUNK_APPEND, importChunkUpsert: IMPORT_CHUNK_UPSERT });
