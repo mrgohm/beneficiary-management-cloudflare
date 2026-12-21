@@ -8,28 +8,29 @@ const SYSTEM = [
   ["UPDATE_USER",  "Correction / update user",{ DATA_ENTRY: false, VERIFICATION: false, UPDATE_USER: true  }],
   ["ADMIN",        "Administrator",           { DATA_ENTRY: true,  VERIFICATION: true,  UPDATE_USER: true  }]
 ];
-const NEED = ["RoleId","RoleName","BaseRole","Permissions","Status","Description","IsSystem"];
+const NEED = ["RoleId","RoleName","BaseRole","PermissionsJson","Status","Description","IsSystem"];
+const isSys = v => v === 1 || v === true || /^(1|true|yes)$/i.test(String(v ?? ""));
 const BASES = ["DATA_ENTRY", "VERIFICATION", "UPDATE_USER", "ADMIN"];
 let ready = false;
 
 async function ensureRoles(env) {
   if (ready) return;
   await env.DB.prepare(`CREATE TABLE IF NOT EXISTS Role_Master(
-    RoleId TEXT PRIMARY KEY, RoleName TEXT NOT NULL UNIQUE, BaseRole TEXT, Permissions TEXT,
-    Status TEXT DEFAULT 'ACTIVE', Description TEXT, IsSystem INTEGER DEFAULT 0,
-    CreatedAt TEXT DEFAULT CURRENT_TIMESTAMP)`).run();
+    RoleId TEXT PRIMARY KEY, RoleName TEXT NOT NULL UNIQUE, Description TEXT, BaseRole TEXT, PermissionsJson TEXT,
+    Status TEXT DEFAULT 'ACTIVE', IsSystem INTEGER DEFAULT 0,
+    CreatedAt TEXT DEFAULT CURRENT_TIMESTAMP, UpdatedAt TEXT DEFAULT CURRENT_TIMESTAMP)`).run();
   const have = (await env.DB.prepare("PRAGMA table_info(Role_Master)").all()).results.map(c => c.name);
   const missing = NEED.filter(c => !have.includes(c));
   if (missing.length) throw new Error("Role_Master table is missing columns: " + missing.join(", "));
   await env.DB.batch(SYSTEM.map(([name, desc, perms]) => env.DB.prepare(
-    `INSERT INTO Role_Master(RoleId,RoleName,BaseRole,Permissions,Status,Description,IsSystem)
-     SELECT ?,?,?,?,'ACTIVE',?,1 WHERE NOT EXISTS(SELECT 1 FROM Role_Master WHERE RoleName=?)`)
+    `INSERT INTO Role_Master(RoleId,RoleName,BaseRole,PermissionsJson,Status,Description,IsSystem,CreatedAt,UpdatedAt)
+     SELECT ?,?,?,?,'ACTIVE',?,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE NOT EXISTS(SELECT 1 FROM Role_Master WHERE RoleName=?)`)
     .bind("role_" + name.toLowerCase(), name, name, JSON.stringify(perms), desc, name)));
   ready = true;
 }
 const parsePerms = s => { try { return JSON.parse(s || "{}"); } catch { return {}; } };
-const toRole = r => ({ RoleId: r.RoleId, RoleName: r.RoleName, BaseRole: r.BaseRole, Permissions: parsePerms(r.Permissions),
-  Status: r.Status || "ACTIVE", Description: r.Description || "", IsSystem: !!r.IsSystem });
+const toRole = r => ({ RoleId: r.RoleId, RoleName: r.RoleName, BaseRole: r.BaseRole, Permissions: parsePerms(r.PermissionsJson),
+  Status: r.Status || "ACTIVE", Description: r.Description || "", IsSystem: isSys(r.IsSystem) });
 
 export async function handleAdminUsers(req, env, user, url, h) {
   const { response, audit, uid } = h, path = url.pathname, method = req.method;
@@ -83,20 +84,20 @@ export async function handleAdminUsers(req, env, user, url, h) {
     if (t("RoleId")) {
       const cur = await env.DB.prepare("SELECT * FROM Role_Master WHERE RoleId=?").bind(t("RoleId")).first();
       if (!cur) return out(false, "Role not found.");
-      if (cur.IsSystem) return out(false, "System roles cannot be changed.");
-      await env.DB.prepare("UPDATE Role_Master SET BaseRole=?,Permissions=?,Status=?,Description=? WHERE RoleId=?").bind(base, JSON.stringify(perms), status, t("Description"), cur.RoleId).run();
+      if (isSys(cur.IsSystem)) return out(false, "System roles cannot be changed.");
+      await env.DB.prepare("UPDATE Role_Master SET BaseRole=?,PermissionsJson=?,Status=?,Description=?,UpdatedAt=CURRENT_TIMESTAMP WHERE RoleId=?").bind(base, JSON.stringify(perms), status, t("Description"), cur.RoleId).run();
       await audit(env, user, "UPDATE_ROLE", null, { role: cur.RoleName, status });
       return out(true, "Role updated.");
     }
     if (await env.DB.prepare("SELECT 1 FROM Role_Master WHERE RoleName=?").bind(name).first()) return out(false, "A role with this name already exists.");
-    await env.DB.prepare("INSERT INTO Role_Master(RoleId,RoleName,BaseRole,Permissions,Status,Description,IsSystem) VALUES(?,?,?,?,?,?,0)").bind(uid("role_"), name, base, JSON.stringify(perms), status, t("Description")).run();
+    await env.DB.prepare("INSERT INTO Role_Master(RoleId,RoleName,BaseRole,PermissionsJson,Status,Description,IsSystem,CreatedAt,UpdatedAt) VALUES(?,?,?,?,?,?,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(uid("role_"), name, base, JSON.stringify(perms), status, t("Description")).run();
     await audit(env, user, "CREATE_ROLE", null, { role: name });
     return out(true, "Role created.");
   }
   if (del && method === "POST") {
     const cur = await env.DB.prepare("SELECT * FROM Role_Master WHERE RoleId=?").bind(decodeURIComponent(del[1])).first();
     if (!cur) return out(false, "Role not found.");
-    if (cur.IsSystem) return out(false, "System roles cannot be deleted.");
+    if (isSys(cur.IsSystem)) return out(false, "System roles cannot be deleted.");
     const used = await env.DB.prepare("SELECT COUNT(*) n FROM Users WHERE Role=?").bind(cur.RoleName).first();
     if (used.n) return out(false, `${used.n} user(s) still have this role. Reassign them first.`);
     await env.DB.prepare("DELETE FROM Role_Master WHERE RoleId=?").bind(cur.RoleId).run();
