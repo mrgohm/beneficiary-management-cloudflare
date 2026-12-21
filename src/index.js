@@ -72,8 +72,8 @@ async function getUser(req,env) {
   row.Perms=[];
   if(!["ADMIN","DATA_ENTRY","VERIFICATION","UPDATE_USER","INSTITUTION_USER"].includes(row.Role)){
     try{
-      const r=await env.DB.prepare("SELECT Permissions FROM Role_Master WHERE RoleName=? AND Status='ACTIVE'").bind(row.Role).first();
-      const p=JSON.parse(r?.Permissions||"{}"); row.Perms=Object.keys(p).filter(k=>p[k]);
+      const r=await env.DB.prepare("SELECT PermissionsJson FROM Role_Master WHERE RoleName=? AND Status='ACTIVE'").bind(row.Role).first();
+      const p=JSON.parse(r?.PermissionsJson||"{}"); row.Perms=Object.keys(p).filter(k=>p[k]);
     }catch{}
   }
   return row;
