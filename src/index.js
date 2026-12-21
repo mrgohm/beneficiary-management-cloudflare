@@ -2,6 +2,7 @@ import * as XLSX from "xlsx";
 import { handleAdminTransfer } from "./adminTransfer.js";
 import { handleInstitutionUsers } from "./institutionUsers.js";
 import { handleInstitutionDashboard } from "./institutionDashboard.js";
+import { handleAdminUsers } from "./adminUsers.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const TABLES = {
@@ -55,7 +56,7 @@ function parseCsv(text) {
   return rows.filter(r=>r.some(x=>x!=="")).map(r=>Object.fromEntries(headers.map((h,i)=>[h,r[i]??""])));
 }
 function safeTable(name) { return Object.hasOwn(TABLES,name) ? name : null; }
-function hasRole(user,...roles) { return user && (user.Role==="ADMIN" || roles.includes(user.Role)); }
+function hasRole(user,...roles) { return user && (user.Role==="ADMIN" || roles.includes(user.Role) || (user.Perms||[]).some(p=>roles.includes(p))); }
 async function audit(env,user,action,recordId,details={}) {
   await env.DB.prepare("INSERT INTO Audit_Log(AuditId,UserId,Email,Action,RecordId,Details) VALUES(?,?,?,?,?,?)")
     .bind(uid("aud_"),user?.UserId||null,user?.Email||null,action,recordId||null,JSON.stringify(details)).run();
@@ -68,6 +69,13 @@ async function getUser(req,env) {
   const row=await env.DB.prepare(`SELECT u.*,s.ExpiresAt FROM Sessions s JOIN Users u ON u.UserId=s.UserId
     WHERE s.TokenHash=? AND s.Revoked=0 AND s.ExpiresAt>? AND u.Status='ACTIVE'`).bind(tokenHash,Date.now()).first();
   if(!row)return null;
+  row.Perms=[];
+  if(!["ADMIN","DATA_ENTRY","VERIFICATION","UPDATE_USER","INSTITUTION_USER"].includes(row.Role)){
+    try{
+      const r=await env.DB.prepare("SELECT Permissions FROM Role_Master WHERE RoleName=? AND Status='ACTIVE'").bind(row.Role).first();
+      const p=JSON.parse(r?.Permissions||"{}"); row.Perms=Object.keys(p).filter(k=>p[k]);
+    }catch{}
+  }
   return row;
 }
 function allowedDistrict(user,district) {
@@ -272,6 +280,8 @@ async function route(req,env) {
   if(iuRes)return iuRes;
   const idRes=await handleInstitutionDashboard(req,env,user,url,{response,fail});
   if(idRes)return idRes;
+  const auRes=await handleAdminUsers(req,env,user,url,{response,audit,uid});
+  if(auRes)return auRes;
   if(path==="/api/admin/security/encrypt-legacy-aadhaar"&&method==="POST"){
     if(user.Role!=="ADMIN")return fail("Only ADMIN can run the legacy Aadhaar encryption migration.",403);
     const rows=(await env.DB.prepare("SELECT RecordId,AadhaarNumber FROM Beneficiary_Data WHERE AadhaarNumber IS NOT NULL AND AadhaarNumber<>'' AND AadhaarNumber NOT LIKE 'enc:v1:%' LIMIT 200").all()).results;
