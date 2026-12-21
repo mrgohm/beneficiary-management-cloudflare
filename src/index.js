@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-
+import { handleAdminTransfer } from "./adminTransfer.js";
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const TABLES = {
   Beneficiary_Data: ["RecordId","SchemeName","StateName","DistrictName","MemberName","DateOfBirth","Gender","AadhaarNumber","RationCardNumber","MobileNumber","MultipleWorkersInFamily","AadhaarFrontUrl","AadhaarBackUrl","RationFrontUrl","RationBackUrl","Status","CreatedBy","CreatedAt","UpdatedBy","UpdatedAt","VerifiedBy","VerifiedAt","ApprovedBy","ApprovedAt","VerifierRemarks","CorrectionRemarks","Version","BirthDistrict","InstitutionDistrictName","HUDName","BlockName","PHCName","SectorName","HSCName","NINNumber","Geography","HMISCode"],
